@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="An analysis of weather and cyclist injury crashes in New York City from July 2016 to December 2025.">
+  <title>Weather and Cyclist Crashes in NYC</title>
+  <style>
+    :root { color-scheme: light; --ink: #172033; --muted: #536176; --accent: #176b87; --line: #dce3eb; --panel: #f4f7fa; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f4f7fa; color: var(--ink); font: 16px/1.7 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    main { max-width: 900px; margin: 2rem auto; padding: 2.5rem clamp(1.25rem, 5vw, 3.5rem); background: white; box-shadow: 0 8px 32px #17203312; }
+    h1, h2 { line-height: 1.2; }
+    h1 { margin: 0 0 .25rem; font-size: clamp(2rem, 5vw, 3rem); }
+    h2 { margin-top: 2.5rem; padding-bottom: .45rem; border-bottom: 1px solid var(--line); }
+    h3 { margin-top: 1.75rem; }
+    .author { color: var(--muted); margin-top: 0; }
+    a { color: var(--accent); overflow-wrap: anywhere; }
+    code, pre { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+    pre { overflow-x: auto; padding: 1rem; border-radius: 6px; background: #172033; color: #f4f7fa; font-size: .9rem; }
+    table { width: 100%; border-collapse: collapse; display: block; overflow-x: auto; margin: 1rem 0 1.5rem; }
+    th, td { padding: .55rem .7rem; border: 1px solid var(--line); text-align: right; white-space: nowrap; }
+    th:first-child, td:first-child { text-align: left; }
+    thead { background: var(--panel); }
+    .note { padding: 1rem 1.2rem; background: var(--panel); border-left: 4px solid var(--accent); }
+    li { margin: .35rem 0; }
+    @media print { body { background: white; } main { margin: 0; box-shadow: none; max-width: none; } }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Weather and Cyclist Crashes in NYC</h1>
+    <p class="author">Author: Dakota</p>
+  </header>
+
+  <section>
+    <h2>Introduction and background</h2>
+    <p>New York City has added a lot of bike lanes over the last ten years, and the main argument for them is safety. Research backs that up: Teschke et al. (2012) found protected cycle tracks had a much lower injury risk than busy streets with no bike infrastructure, and Jacobsen (2003) found that places with more cyclists have fewer crashes per cyclist. But cycling depends a lot on the weather. Fewer people ride when it’s wet or cold (Heinen et al., 2010), and the ones who do might be on slippery or blocked lanes. Most crash studies look at totals and don’t ask whether lanes work the same in bad weather, so that’s what I looked at, using every cyclist injury crash in NYC from July 2016 to December 2025.</p>
+  </section>
+
+  <section>
+    <h2>Research questions and hypotheses</h2>
+    <p><strong>RQ1:</strong> Is the weather at the time of a crash (dry, rain, or snow) different for crashes on bike lanes than for crashes away from them? The null hypothesis is that weather condition and lane status are unrelated. The alternative is that they’re related. If lanes protect people less in bad weather, I’d expect a bigger share of bad-weather crashes on lanes.</p>
+    <p><strong>RQ2:</strong> Does weather change how many cyclist crashes happen each day? The null hypothesis is that temperature, rain, snow, and wind have no effect on daily crashes once you account for the day of the week and the year. The alternative is that at least one of them does.</p>
+  </section>
+
+  <section>
+    <h2>Code</h2>
+    <p class="note">To run the analysis notebook, unzip <code>final-project-data.zip</code> into the same folder first. The supplied project text included the imports below; the data-processing code and notebook figures were not included in the provided content.</p>
+    <pre><code>import os
+import time
+import warnings
+
+import geopandas as gpd
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import requests
+import seaborn as sns
+import statsmodels.api as sm
+import statsmodels.formula.api as smf
+from scipy.stats import chi2_contingency
+
+sns.set_theme(style="whitegrid")
+
+# Hide two harmless library warnings (empty route geometries) so the report stays clean
+warnings.filterwarnings("ignore", message="GeoSeries.notna", category=UserWarning)
+warnings.filterwarnings("ignore", message="invalid value encountered", category=RuntimeWarning)</code></pre>
+  </section>
+
+  <section>
+    <h2>Data cleaning and preprocessing</h2>
+    <p>I’m using three data sources: cyclist injury crashes from NYC Open Data (44,589 crashes, 45,018 cyclists injured, 185 killed), the NYC Bike Routes map, and hourly weather from Open-Meteo. The code downloads them, but if the files are already in the output folder it reads them from there. To run the notebook, unzip <code>final-project-data.zip</code> next to it first.</p>
+    <p>The crashes and bike routes don’t share a key, so I used a spatial join. I put both in the New York State Plane projection (in feet) and drew a 40-foot buffer around each route, wide enough to catch crashes on the street with the lane without picking up the next street over. A crash counts as a bike lane crash if it lands in a buffer and the lane was installed and not retired yet on the crash date. A crash can land in more than one buffer, so I group by collision_id to count it once. For weather, I round each crash’s coordinates to 0.1 degrees (about 7 miles), round the crash time down to the hour, and match on location and hour. Each crash is labeled snow if any snow fell, rain if at least 0.1 mm fell, and dry otherwise.</p>
+    <p>The trickiest cleaning was the dates, which come in different formats and time zones. I parse them with <code>pd.to_datetime</code>, remove the time zone, and round with <code>dt.floor("h")</code>. The API sends everything as text, so I convert numbers with <code>pd.to_numeric(errors="coerce")</code>. I drop crashes with no coordinates and routes with missing or empty shapes, and treat routes with no install or retire date as always active. Crashes with no matching weather would be dropped instead of counted as dry, but every crash found a match. Borough is missing for 9,813 crashes, but I don’t use it.</p>
+  </section>
+
+  <section>
+    <h2>Exploring the data</h2>
+    <p>I turned the crashes into a daily table (3,471 days) with the day’s high temperature, total rain and snow, top wind speed, and crash counts on and off bike lanes. It has no nulls, so dropna() doesn’t remove anything. On an average day there are 12.8 cyclist injury crashes, 5.8 on bike lanes and 7.1 off them, so 45% of crashes happened on a lane. The variance (36.9) is almost three times the mean, which matters when I pick a model.</p>
+    <p><strong>Null values in the daily table:</strong> 0</p>
+    <table>
+      <thead><tr><th>Measure</th><th>Count</th><th>Mean</th><th>Std.</th><th>Min</th><th>25%</th><th>Median</th><th>75%</th><th>Max</th></tr></thead>
+      <tbody>
+        <tr><td>Total crashes</td><td>3471</td><td>12.8</td><td>6.1</td><td>0.0</td><td>8.0</td><td>12.0</td><td>17.0</td><td>37.0</td></tr>
+        <tr><td>Bike lane crashes</td><td>3471</td><td>5.8</td><td>3.3</td><td>0.0</td><td>3.0</td><td>5.0</td><td>8.0</td><td>23.0</td></tr>
+        <tr><td>No bike lane crashes</td><td>3471</td><td>7.1</td><td>3.9</td><td>0.0</td><td>4.0</td><td>7.0</td><td>9.0</td><td>25.0</td></tr>
+        <tr><td>High temperature</td><td>3471</td><td>16.9</td><td>9.6</td><td>-12.2</td><td>9.0</td><td>17.2</td><td>25.4</td><td>39.4</td></tr>
+        <tr><td>Precipitation (mm)</td><td>3471</td><td>3.6</td><td>7.8</td><td>0.0</td><td>0.0</td><td>0.2</td><td>3.3</td><td>114.0</td></tr>
+        <tr><td>Snowfall (cm)</td><td>3471</td><td>0.1</td><td>1.2</td><td>0.0</td><td>0.0</td><td>0.0</td><td>0.0</td><td>27.9</td></tr>
+        <tr><td>Highest wind</td><td>3471</td><td>21.1</td><td>6.9</td><td>6.6</td><td>16.2</td><td>19.9</td><td>24.7</td><td>58.8</td></tr>
+      </tbody>
+    </table>
+    <p>Most days have 8 to 17 crashes, with a longer tail on the right. The worst day was June 26, 2020, with 37 crashes. Since these are counts that can’t go below zero, I use a Poisson regression instead of a regular linear regression. Crashes go up every summer (about 17 a day) and down every winter (about 7). 2020 stands out: April 2020 was the lowest month (124 crashes, lockdown) and July to September 2020 were the highest (664 to 693) once a lot more people started biking. The blue bike lane line keeps rising while the orange no-lane line stays flat, and they meet around 2022. The share of crashes on lanes went from 36% in 2016 to about 51% in 2022 to 2024. I don’t think lanes got more dangerous. The city built more of them, so more riding happens on them.</p>
+    <p>Warmer days have more crashes (r = 0.66), and you can see the seasons in clumps. I think that’s mostly because more people ride when it’s warm. Dry days have the most crashes (median 14), rain days a little fewer (12), and snow days way fewer (7). Snow only happens in winter, when crashes are already low, so the regression is where I separate those out.</p>
+  </section>
+
+  <section>
+    <h2>Hypothesis tests</h2>
+    <p>For RQ1 I’m using a chi-square test of independence on lane status and weather condition, since both are categories and there are tens of thousands of crashes. For RQ2 I’m using a Poisson regression on daily crash counts, with weekday and year as controls for commuting patterns and changes over time like the 2020 bike boom. I’m using α = 0.05 for both.</p>
+    <h3>RQ1: Weather and bike lane status</h3>
+    <p><strong>Chi-square = 0.718, df = 2, p = 0.6982</strong></p>
+    <table>
+      <thead><tr><th>Lane status</th><th>Dry (%)</th><th>Rain (%)</th><th>Snow (%)</th></tr></thead>
+      <tbody>
+        <tr><td>Bike lane</td><td>85.8</td><td>13.7</td><td>0.5</td></tr>
+        <tr><td>No bike lane</td><td>86.1</td><td>13.5</td><td>0.5</td></tr>
+      </tbody>
+    </table>
+    <p>For RQ1, χ² = 0.718 (df = 2, p = 0.70), so I fail to reject the null. The weather mix is almost exactly the same on and off bike lanes (about 86% dry, 13.5% rain, and 0.5% snow for both), so I didn’t find any sign that lanes protect people less in bad weather.</p>
+    <h3>RQ2: Daily crash counts</h3>
+    <p><strong>Dispersion:</strong> 1.45</p>
+    <table>
+      <thead><tr><th>Variable</th><th>Coefficient</th><th>Rate ratio</th><th>p-value</th></tr></thead>
+      <tbody>
+        <tr><td>High temperature</td><td>0.0320</td><td>1.0325</td><td>&lt; 0.001</td></tr>
+        <tr><td>Rain day</td><td>-0.1244</td><td>0.8830</td><td>&lt; 0.001</td></tr>
+        <tr><td>Snow day</td><td>-0.1320</td><td>0.8763</td><td>&lt; 0.001</td></tr>
+        <tr><td>Highest wind</td><td>-0.0067</td><td>0.9933</td><td>&lt; 0.001</td></tr>
+      </tbody>
+    </table>
+    <p>For RQ2, all four weather variables have p &lt; 0.001, so I reject the null. As rate ratios (exp(coef)), each extra degree of high temperature goes with about 3.3% more crashes, rain days and snow days each have about 12% fewer crashes than dry days, and each extra km/h of wind goes with about 0.7% fewer. So bad weather goes with fewer crashes, not more, which I think is because fewer people ride. The dispersion is 1.45, so the p-values are probably a little too small, but the effects are large enough that I’d expect the same results with a negative binomial model.</p>
+  </section>
+
+  <section>
+    <h2>Visualizations: maps</h2>
+    <p>The static map shows every crash, orange near a bike lane and blue elsewhere. Crashes are packed most tightly in Manhattan, most of Brooklyn, and the South Bronx, where the most people bike. Orange points follow the lane corridors and blue points fill in the side streets. The interactive map shows the same crashes as heatmaps, and you can use the checkboxes to switch between crashes on and off lanes.</p>
+    <p class="note">The original project text did not include the map image files or interactive map, so they are not embedded in this HTML.</p>
+  </section>
+
+  <section>
+    <h2>Conclusion and summary</h2>
+    <p>After looking at 44,589 cyclist injury crashes over about 9.5 years, I didn’t find any difference in the weather mix between bike lane crashes and other crashes. Weather does make a big difference in how many crashes happen: warm days have a lot more, and rainy, snowy, and windy days have fewer, most likely because weather changes how many people ride. If I were the city, I’d focus safety work on the busy summer months and the main lane corridors in Manhattan and Brooklyn.</p>
+    <p>There are some limitations. I don’t know how many people were riding, so I can’t measure risk per trip. The 40-foot buffer can mislabel crashes at intersections, I treated protected and painted lanes the same, and the data only has police-reported injury crashes. Next, I’d add ridership data like Citi Bike trips, split protected from painted lanes, and run the negative binomial model with a weather × lane interaction I planned in phase C.</p>
+  </section>
+
+  <section>
+    <h2>References</h2>
+    <ul>
+      <li>Heinen, E., van Wee, B., &amp; Maat, K. (2010). Commuting by bicycle: An overview of the literature. <em>Transport Reviews, 30</em>(1), 59–96.</li>
+      <li>Jacobsen, P. L. (2003). Safety in numbers: More walkers and bicyclists, safer walking and bicycling. <em>Injury Prevention, 9</em>(3), 205–209.</li>
+      <li>NYC Department of Transportation. Bike Routes [Data set]. NYC Open Data. <a href="https://data.cityofnewyork.us/d/mzxg-pwib">https://data.cityofnewyork.us/d/mzxg-pwib</a></li>
+      <li>NYC Police Department. Motor Vehicle Collisions – Crashes [Data set]. NYC Open Data. <a href="https://data.cityofnewyork.us/d/h9gi-nx95">https://data.cityofnewyork.us/d/h9gi-nx95</a></li>
+      <li>Teschke, K., Harris, M. A., Reynolds, C. C. O., et al. (2012). Route infrastructure and the risk of injuries to bicyclists: A case-crossover study. <em>American Journal of Public Health, 102</em>(12), 2336–2343.</li>
+      <li>Zippenfenig, P. (2023). Open-Meteo.com Weather API [Computer software]. Zenodo. <a href="https://open-meteo.com">https://open-meteo.com</a></li>
+    </ul>
+  </section>
+</main>
+</body>
+</html>
